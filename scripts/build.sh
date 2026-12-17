@@ -19,13 +19,14 @@ strip -x "$APP/Contents/MacOS/Alpine"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
 
 echo "→ Rendering icon"
-ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$ICONSET"
+ICON_TMP="$(mktemp -d)"; ICONSET="$ICON_TMP/AppIcon.iconset"; mkdir -p "$ICONSET"
 swift scripts/make-icon.swift "$ICONSET/icon_512x512@2x.png"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$ICONSET/icon_512x512@2x.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   d=$((s * 2)); sips -z $d $d "$ICONSET/icon_512x512@2x.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "${ICON_TMP:?}"
 
 echo "→ Ad-hoc signing (not notarized)"
 xattr -cr "$APP"
