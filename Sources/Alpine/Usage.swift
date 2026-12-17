@@ -84,6 +84,7 @@ final class UsageStore {
 
     @ObservationIgnored private var login: ClaudeLogin?
     @ObservationIgnored private var backoffUntil: Date?
+    @ObservationIgnored private var rateLimitStreak = 0
     @ObservationIgnored private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.urlCache = nil
@@ -101,7 +102,8 @@ final class UsageStore {
 
     var isStale: Bool {
         guard let s = snapshot else { return true }
-        return errorMessage != nil || Date().timeIntervalSince(s.fetchedAt) > max(Prefs.shared.refreshInterval * 3, 600)
+        // A failed refresh alone doesn't grey things out: the last numbers stay valid for a while.
+        return Date().timeIntervalSince(s.fetchedAt) > max(Prefs.shared.refreshInterval * 3, 900)
     }
 
     func shouldRefresh(interval: TimeInterval) -> Bool {
@@ -109,6 +111,18 @@ final class UsageStore {
         if let b = backoffUntil, b > Date() { return false }
         guard let last = lastAttempt else { return true }
         return Date().timeIntervalSince(last) >= interval - 1
+    }
+
+    /// Full resync: forget the cached login, clear any backoff or error, re-read the Claude Code
+    /// login from the Keychain and fetch fresh numbers. Fixes a stuck or stale state after
+    /// signing in again, switching accounts or a network hiccup.
+    func resync() async {
+        while isRefreshing { try? await Task.sleep(for: .milliseconds(100)) }
+        login = nil
+        plan = nil
+        backoffUntil = nil
+        errorMessage = nil
+        await refresh(force: true)
     }
 
     func refresh(force: Bool = false) async {
@@ -135,6 +149,7 @@ final class UsageStore {
                 errorMessage = nil
                 connected = true
                 backoffUntil = nil
+                rateLimitStreak = 0
                 if let data = try? JSONEncoder().encode(snap) { UserDefaults.standard.set(data, forKey: "lastSnapshot") }
                 onUpdate?(old, snap)
                 return
@@ -145,8 +160,11 @@ final class UsageStore {
                 case .unauthorized:
                     fail("Your Claude Code login has expired. Open Claude Code to sign in again.")
                 case .rateLimited(let retry):
-                    backoffUntil = Date().addingTimeInterval(retry ?? 300)
-                    fail("Rate limited. Retrying in \(Int((retry ?? 300) / 60) + 1) min.")
+                    // Back off at least 2 min, doubling on repeated limits (max 30 min).
+                    rateLimitStreak += 1
+                    let wait = max(retry ?? 0, min(1800, 120 * pow(2, Double(rateLimitStreak - 1))))
+                    backoffUntil = Date().addingTimeInterval(wait)
+                    fail("Usage service is busy. Showing the last values; retrying in \(Int(wait / 60)) min.")
                 case .network(let msg):
                     fail(msg)
                 case .badResponse(let code):

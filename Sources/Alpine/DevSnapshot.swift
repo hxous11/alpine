@@ -12,14 +12,17 @@ enum DevSnapshot {
         NSApp.appearance = Prefs.shared.appearance.nsAppearance
         let store = UsageStore()
         let awake = KeepAwake()
+        let updater = Updater()
         Task { @MainActor in
             await store.refresh(force: true)
             awake.evaluate()
-            let actions = PopoverActions(refresh: {}, openSettings: {}, toggleAwake: {}, quit: {})
-            save(PopoverView(store: store, awake: awake, prefs: .shared, actions: actions)
+            await updater.check(userInitiated: true)
+            print("update check: \(updater.state)")
+            let actions = PopoverActions(refresh: {}, resync: {}, installUpdate: {}, openSettings: {}, toggleAwake: {}, quit: {})
+            save(PopoverView(store: store, awake: awake, prefs: .shared, updater: updater, actions: actions)
                     .background(Color(nsColor: .windowBackgroundColor)), "\(dir)/popover.png")
             for tab in SettingsTab.allCases {
-                save(SettingsContent(tab: tab, store: store, awake: awake, prefs: .shared), "\(dir)/settings-\(tab.rawValue).png")
+                save(SettingsContent(tab: tab, store: store, awake: awake, prefs: .shared, updater: updater), "\(dir)/settings-\(tab.rawValue).png")
             }
             let s = store.snapshot?.session?.utilization, w = store.snapshot?.weekly?.utilization
             let glyphs: [NSImage] = [
@@ -30,6 +33,17 @@ enum DevSnapshot {
             ]
             saveGlyphs(glyphs, "\(dir)/glyphs.png")
             exit(0)
+        }
+        app.run()
+    }
+
+    /// `Alpine --test-install <dmg>`: runs the real install path against a local DMG.
+    static func testInstall(dmg: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do { try await Updater().install(dmg: URL(fileURLWithPath: dmg)) }
+            catch { print("install failed: \(error.localizedDescription)"); exit(1) }
         }
         app.run()
     }

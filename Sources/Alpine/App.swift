@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let awake = KeepAwake()
     private let notifier = Notifier()
     private let hotkey = Hotkey()
+    private let updater = Updater()
     private var status: StatusItemController!
     private var popover: NSPopover?
     private var settings: SettingsWindowController?
@@ -22,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         awake.onRelease = { [weak self] in self?.notifier.awakeReleased() }
         Hotkey.action = { [weak self] in self?.togglePopover() }
+        updater.onFound = { [weak self] v in self?.notifier.updateAvailable(v) }
 
         applyPrefs()
         observePrefs()
@@ -56,11 +58,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         let paused = prefs.pauseWhenIdle && idle > 300 && !awake.isHolding
         if !paused && store.shouldRefresh(interval: prefs.refreshInterval) { refresh() }
+        updater.checkIfDue()
         redraw()
     }
 
     private func refresh(force: Bool = false) {
         Task { await store.refresh(force: force); redraw() }
+    }
+
+    /// RESYNC: re-read the login, clear errors and backoff, fetch fresh, re-check keep-awake.
+    private func resync() {
+        Task {
+            await store.resync()
+            if let w = store.snapshot?.weekly { History.record(w) }
+            awake.evaluate()
+            redraw()
+        }
+    }
+
+    private func installUpdate() {
+        Task { await updater.installAvailable() }
     }
 
     private func redraw() { status.update(store: store, awake: awake) }
@@ -100,6 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "Refresh Now", action: #selector(menuRefresh), keyEquivalent: "r").target = self
+            menu.addItem(withTitle: "Resync", action: #selector(menuResync), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Check for Updates…", action: #selector(menuCheckUpdates), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Settings…", action: #selector(menuSettings), keyEquivalent: ",").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Alpine", action: #selector(menuQuit), keyEquivalent: "q").target = self
@@ -112,6 +131,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func menuRefresh() { refresh(force: true) }
+    @objc private func menuResync() { resync() }
+    @objc private func menuCheckUpdates() {
+        openSettings(tab: .account)
+        Task { await updater.check(userInitiated: true) }
+    }
     @objc private func menuSettings() { openSettings() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
@@ -123,10 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = status.item.button else { return }
         let actions = PopoverActions(
             refresh: { [weak self] in self?.refresh(force: true) },
+            resync: { [weak self] in self?.resync() },
+            installUpdate: { [weak self] in self?.installUpdate() },
             openSettings: { [weak self] in self?.openSettings() },
             toggleAwake: { [weak self] in self?.toggleAwake() },
             quit: { NSApp.terminate(nil) })
-        let host = NSHostingController(rootView: PopoverView(store: store, awake: awake, prefs: prefs, actions: actions))
+        let host = NSHostingController(rootView: PopoverView(store: store, awake: awake, prefs: prefs, updater: updater, actions: actions))
         host.sizingOptions = .preferredContentSize
         let p = NSPopover()
         p.behavior = .transient
@@ -154,15 +180,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func openSettings() {
+    private func openSettings(tab: SettingsTab? = nil) {
         popover?.performClose(nil)
         if settings == nil {
-            let c = SettingsWindowController(store: store, awake: awake)
+            let c = SettingsWindowController(store: store, awake: awake, updater: updater,
+                                             resync: { [weak self] in self?.resync() },
+                                             installUpdate: { [weak self] in self?.installUpdate() })
             c.onClose = { [weak self] in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.settings = nil } }
             }
             settings = c
         }
+        if let tab { settings?.show(tab) }
         NSApp.activate()
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)

@@ -59,6 +59,10 @@ final class Notifier {
         }
     }
 
+    func updateAvailable(_ version: String) {
+        post("Alpine \(version) is available", "Open Alpine to install it. It takes a few seconds and relaunches automatically.")
+    }
+
     func awakeReleased() {
         guard prefs.awakeReleasedAlert else { return }
         post("Keep awake released", "Work finished. Your Mac can sleep normally.")

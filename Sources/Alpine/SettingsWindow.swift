@@ -14,12 +14,18 @@ enum SettingsTab: String, CaseIterable {
 final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
     private let store: UsageStore
     private let awake: KeepAwake
+    private let updater: Updater
+    private let resync: () -> Void
+    private let installUpdate: () -> Void
     private var tab: SettingsTab = .general
     var onClose: (() -> Void)?
 
-    init(store: UsageStore, awake: KeepAwake) {
+    init(store: UsageStore, awake: KeepAwake, updater: Updater, resync: @escaping () -> Void, installUpdate: @escaping () -> Void) {
         self.store = store
         self.awake = awake
+        self.updater = updater
+        self.resync = resync
+        self.installUpdate = installUpdate
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 520),
                          styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
         w.isReleasedWhenClosed = false
@@ -41,7 +47,8 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
         tab = t
         window?.title = t.title
         window?.toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(t.rawValue)
-        let view = SettingsContent(tab: t, store: store, awake: awake, prefs: Prefs.shared)
+        let view = SettingsContent(tab: t, store: store, awake: awake, prefs: Prefs.shared, updater: updater,
+                                   resync: resync, installUpdate: installUpdate)
         window?.contentViewController = NSHostingController(rootView: view)
         window?.setContentSize(NSSize(width: 600, height: 520))
     }
@@ -78,6 +85,9 @@ struct SettingsContent: View {
     let store: UsageStore
     let awake: KeepAwake
     @Bindable var prefs: Prefs
+    var updater: Updater? = nil
+    var resync: () -> Void = {}
+    var installUpdate: () -> Void = {}
 
     var body: some View {
         Form {
@@ -118,7 +128,7 @@ struct SettingsContent: View {
             }.pickerStyle(.segmented)
             Toggle(isOn: $prefs.pauseWhenIdle) {
                 Text("Pause while the Mac is idle")
-                Text("Resumes as soon as you're back, or while keep-awake is holding")
+                Text("Resumes as soon as you're back, or while keep-awake is holding. Anthropic rate-limits this data, so 2 min is a good balance")
             }
             Picker("Time format", selection: $prefs.use24h) {
                 Text("12-hour").tag(false); Text("24-hour").tag(true)
@@ -245,6 +255,47 @@ struct SettingsContent: View {
         }
     }
 
+    // MARK: Updates
+
+    @ViewBuilder private func updatesSection(_ u: Updater) -> some View {
+        Section("Updates") {
+            LabeledContent("Version", value: AppInfo.version)
+            Toggle(isOn: $prefs.autoUpdate) {
+                Text("Check for updates automatically")
+                Text("Once a day, from GitHub releases")
+            }
+            LabeledContent {
+                HStack(spacing: 10) {
+                    if u.isBusy { ProgressView().controlSize(.small) }
+                    if u.availableVersion != nil {
+                        Button("Install & Relaunch", action: installUpdate).buttonStyle(.borderedProminent)
+                    }
+                    Button("Check Now") { Task { await u.check(userInitiated: true) } }.disabled(u.isBusy)
+                }
+            } label: {
+                Text(updateTitle(u))
+                Text(updateDetail(u))
+            }
+        }
+    }
+
+    private func updateTitle(_ u: Updater) -> String {
+        switch u.state {
+        case .idle: return "Updates"
+        case .checking: return "Checking…"
+        case .upToDate: return "Alpine is up to date"
+        case .available(let v): return "Alpine \(v) is available"
+        case .downloading: return "Downloading update…"
+        case .installing: return "Installing — Alpine will relaunch"
+        case .failed: return "Couldn't check for updates"
+        }
+    }
+
+    private func updateDetail(_ u: Updater) -> String {
+        if case .failed(let m) = u.state { return m }
+        return "Last checked \(Fmt.ago(u.lastChecked))"
+    }
+
     // MARK: Account
 
     @State private var confirmReset = false
@@ -261,12 +312,18 @@ struct SettingsContent: View {
             if let e = store.errorMessage { Text(e).font(.caption).foregroundStyle(.secondary) }
             LabeledContent("Plan", value: store.plan ?? "—")
             LabeledContent("Last updated", value: Fmt.ago(store.snapshot?.fetchedAt))
+            LabeledContent {
+                Button(store.isRefreshing ? "Syncing…" : "RESYNC", action: resync).disabled(store.isRefreshing)
+            } label: {
+                Text("Resync")
+                Text("Re-read your Claude Code login and fetch fresh numbers. Use after signing in again or switching accounts.")
+            }
         }
+        if let updater { updatesSection(updater) }
         Section("Privacy") {
             LabeledContent("Usage data") { StatusDot(text: "Stays on this Mac · no analytics", color: .alpineGood) }
         }
         Section("About") {
-            LabeledContent("Version", value: AppInfo.version)
             Link("Alpine on GitHub", destination: URL(string: "https://github.com/hxous11/alpine")!)
             Button("Reset all settings…") { confirmReset = true }
                 .confirmationDialog("Reset all Alpine settings to their defaults?", isPresented: $confirmReset) {

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct PopoverActions {
     var refresh: () -> Void
+    var resync: () -> Void
+    var installUpdate: () -> Void
     var openSettings: () -> Void
     var toggleAwake: () -> Void
     var quit: () -> Void
@@ -17,6 +19,7 @@ struct PopoverView: View {
     let store: UsageStore
     let awake: KeepAwake
     let prefs: Prefs
+    let updater: Updater
     let actions: PopoverActions
 
     var accent: Color { Color(nsColor: prefs.accent) }
@@ -25,6 +28,7 @@ struct PopoverView: View {
         TimelineView(.periodic(from: .now, by: 15)) { ctx in
             VStack(spacing: 0) {
                 header
+                updateBanner
                 if let snap = store.snapshot {
                     session(snap, now: ctx.date)
                     divider
@@ -39,6 +43,32 @@ struct PopoverView: View {
         }
         .frame(width: 344)
         .font(.system(size: 13))
+    }
+
+    @ViewBuilder private var updateBanner: some View {
+        switch updater.state {
+        case .available(let v):
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(accent)
+                Text("Alpine \(v) is available").fontWeight(.medium)
+                Spacer()
+                Button("Install", action: actions.installUpdate).controlSize(.small).buttonStyle(.borderedProminent).tint(accent)
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 12).padding(.bottom, 6)
+        case .downloading, .installing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(updater.state == .downloading ? "Downloading update…" : "Installing — Alpine will relaunch")
+                Spacer()
+            }
+            .font(.system(size: 12)).foregroundStyle(Color.muted)
+            .padding(.horizontal, 16).padding(.bottom, 8)
+        default:
+            EmptyView()
+        }
     }
 
     private var divider: some View { Divider().padding(.horizontal, 16) }
@@ -200,7 +230,7 @@ struct PopoverView: View {
             if store.errorMessage != nil {
                 Text("Run `claude` in Terminal and sign in with your Claude account, then try again.")
                     .font(.system(size: 12)).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
-                Button("Try again", action: actions.refresh).controlSize(.regular).padding(.top, 4)
+                Button("Resync", action: actions.resync).controlSize(.regular).padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -235,8 +265,17 @@ struct PopoverView: View {
 
     private func footer(now: Date) -> some View {
         HStack {
-            Text("Updated \(Fmt.ago(store.snapshot?.fetchedAt, now: now))").monospacedDigit()
+            Text("Updated \(Fmt.ago(store.snapshot?.fetchedAt, now: now))").monospacedDigit().lineLimit(1).fixedSize()
             Spacer()
+            Button(action: actions.resync) {
+                Text(store.isRefreshing ? "SYNCING…" : "RESYNC").font(.system(size: 11, weight: .bold)).tracking(0.6)
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain).disabled(store.isRefreshing)
+            .help("Re-read your Claude Code login and fetch fresh numbers")
+            .padding(.trailing, 12)
             Link("Usage page", destination: URL(string: "https://claude.ai/settings/usage")!).foregroundStyle(accent)
             Button("Quit", action: actions.quit).buttonStyle(.plain).padding(.leading, 12)
         }

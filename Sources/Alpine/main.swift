@@ -18,7 +18,7 @@ if CommandLine.arguments.contains("--selftest") {
                 output = "http \(code)\nsession: \(f(s.session))\nweekly:  \(f(s.weekly))\nopus:    \(f(s.opus))\nsonnet:  \(f(s.sonnet))"
             } else {
                 let keys = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?.keys.sorted() ?? []
-                output = "http \(code) · could not parse · keys: \(keys) \(err.map { "· \($0.localizedDescription)" } ?? "")"
+                output = "http \(code) retry-after \((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after") ?? "none") · could not parse · keys: \(keys) \(err.map { "· \($0.localizedDescription)" } ?? "")"
             }
             sem.signal()
         }.resume()
@@ -34,6 +34,9 @@ if CommandLine.arguments.contains("--selftest") {
 #if DEBUG
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
     MainActor.assumeIsolated { DevSnapshot.run(dir: CommandLine.arguments[i + 1]) }
+}
+if let i = CommandLine.arguments.firstIndex(of: "--test-install"), i + 1 < CommandLine.arguments.count {
+    MainActor.assumeIsolated { DevSnapshot.testInstall(dmg: CommandLine.arguments[i + 1]) }
 }
 #endif
 

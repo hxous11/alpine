@@ -31,7 +31,7 @@ enum AppearanceChoice: Int, CaseIterable, Identifiable {
 final class Prefs {
     static let shared = Prefs()
 
-    static let refreshOptions: [(String, TimeInterval)] = [("30 s", 30), ("1 min", 60), ("5 min", 300)]
+    static let refreshOptions: [(String, TimeInterval)] = [("1 min", 60), ("2 min", 120), ("5 min", 300)]
     static let shrinkOptions: [(String, Double?)] = [("Never", nil), ("25%", 25), ("50%", 50)]
     static let graceOptions: [(String, TimeInterval)] = [("2 min", 120), ("5 min", 300), ("15 min", 900)]
     static let batteryOptions: [(String, Int)] = [("Off", 0), ("20%", 20), ("40%", 40)]
@@ -81,6 +81,9 @@ final class Prefs {
     var batteryIndex: Int { didSet { d.set(batteryIndex, forKey: "batteryIndex") } }
     var maxHoldIndex: Int { didSet { d.set(maxHoldIndex, forKey: "maxHoldIndex") } }
 
+    // Updates
+    var autoUpdate: Bool { didSet { d.set(autoUpdate, forKey: "autoUpdate") } }
+
     private init() {
         let d = UserDefaults.standard
         func b(_ k: String, _ def: Bool) -> Bool { d.object(forKey: k) == nil ? def : d.bool(forKey: k) }
@@ -120,6 +123,7 @@ final class Prefs {
         graceIndex = i("graceIndex", 1)
         batteryIndex = i("batteryIndex", 1)
         maxHoldIndex = i("maxHoldIndex", 1)
+        autoUpdate = b("autoUpdate", true)
     }
 
     func resetAll() {
@@ -136,6 +140,7 @@ final class Prefs {
         trigClaudeWorking = fresh.trigClaudeWorking; trigClaudeAny = fresh.trigClaudeAny
         trigBuildTools = fresh.trigBuildTools; buildTools = fresh.buildTools; letDisplaySleep = fresh.letDisplaySleep
         graceIndex = fresh.graceIndex; batteryIndex = fresh.batteryIndex; maxHoldIndex = fresh.maxHoldIndex
+        autoUpdate = fresh.autoUpdate
     }
 
     // Derived values
