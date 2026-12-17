@@ -72,19 +72,34 @@ struct ClaudeLogin {
 
 @Observable @MainActor
 final class UsageStore {
+    enum Connection: Equatable {
+        case checking
+        case connected
+        case rateLimited(until: Date)
+        case signedOut(String)
+        case offline
+        case error(String)
+    }
+
+    /// Where the numbers on screen came from.
+    enum Source: String, Codable { case api, claudeCode }
+
     private(set) var snapshot: UsageSnapshot?
     private(set) var plan: String?
-    private(set) var errorMessage: String?
+    private(set) var connection: Connection = .checking
+    private(set) var source: Source = .api
     private(set) var isRefreshing = false
     private(set) var lastAttempt: Date?
-    private(set) var connected = false
+    /// When Claude Code last handed its live usage to Alpine through the status line bridge.
+    private(set) var bridgeLastSeen: Date?
 
-    /// Called with (old, new) after every successful fetch.
+    /// Called with (old, new) after every update, from either source.
     @ObservationIgnored var onUpdate: ((UsageSnapshot?, UsageSnapshot) -> Void)?
 
     @ObservationIgnored private var login: ClaudeLogin?
     @ObservationIgnored private var backoffUntil: Date?
     @ObservationIgnored private var rateLimitStreak = 0
+    @ObservationIgnored private var bridgeMTime: Date?
     @ObservationIgnored private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.urlCache = nil
@@ -100,6 +115,28 @@ final class UsageStore {
         }
     }
 
+    /// Reached Anthropic with a valid login (even if it is currently asking us to slow down).
+    var connected: Bool {
+        switch connection { case .connected, .rateLimited: return true; default: return false }
+    }
+
+    /// Claude Code updated its status line in the last 10 minutes, so its numbers are live.
+    var bridgeIsLive: Bool { bridgeLastSeen.map { Date().timeIntervalSince($0) < 600 } ?? false }
+
+    /// A short, human message for the popover, or nil when there's nothing worth saying.
+    var errorMessage: String? {
+        switch connection {
+        case .signedOut(let m), .error(let m): return m
+        case .offline: return snapshot == nil ? "You're offline." : "Offline — showing the last known values."
+        case .rateLimited(let until):
+            if bridgeIsLive { return nil } // Claude Code is feeding live numbers; nothing is missing.
+            return "Anthropic is limiting requests right now. Showing the last values; retrying in \(Fmt.countdown(to: until))."
+        case .checking, .connected: return nil
+        }
+    }
+
+    var isSignedOut: Bool { if case .signedOut = connection { return true }; return false }
+
     var isStale: Bool {
         guard let s = snapshot else { return true }
         // A failed refresh alone doesn't grey things out: the last numbers stay valid for a while.
@@ -110,20 +147,66 @@ final class UsageStore {
         if isRefreshing { return false }
         if let b = backoffUntil, b > Date() { return false }
         guard let last = lastAttempt else { return true }
-        return Date().timeIntervalSince(last) >= interval - 1
+        // While Claude Code is feeding live numbers, ask Anthropic only every 15 min
+        // (for per-model limits and usage from other apps).
+        let effective = bridgeIsLive ? max(interval, 900) : interval
+        return Date().timeIntervalSince(last) >= effective - 1
     }
 
     /// Full resync: forget the cached login, clear any backoff or error, re-read the Claude Code
-    /// login from the Keychain and fetch fresh numbers. Fixes a stuck or stale state after
-    /// signing in again, switching accounts or a network hiccup.
+    /// login from the Keychain, pick up the latest status line data and fetch fresh numbers.
     func resync() async {
         while isRefreshing { try? await Task.sleep(for: .milliseconds(100)) }
         login = nil
         plan = nil
         backoffUntil = nil
-        errorMessage = nil
+        bridgeMTime = nil
+        connection = .checking
+        ingestBridge()
         await refresh(force: true)
     }
+
+    // MARK: Claude Code status line bridge (no network)
+
+    func ingestBridge() {
+        let path = StatusLineBridge.dataURL.path
+        guard let m = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+              m != bridgeMTime else { return }
+        bridgeMTime = m
+        guard let data = try? Data(contentsOf: StatusLineBridge.dataURL),
+              let live = UsageStore.parseStatusLine(data) else { return }
+        bridgeLastSeen = m
+        if let cur = snapshot, cur.fetchedAt >= m { return }
+        apply(UsageSnapshot(session: live.session ?? snapshot?.session, weekly: live.weekly ?? snapshot?.weekly,
+                            opus: snapshot?.opus, sonnet: snapshot?.sonnet, fetchedAt: m), from: .claudeCode)
+    }
+
+    /// Claude Code's status line input carries `rate_limits.five_hour` / `seven_day` with
+    /// `used_percentage` and `resets_at` (Unix seconds).
+    nonisolated static func parseStatusLine(_ data: Data) -> (session: UsageWindow?, weekly: UsageWindow?)? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let limits = root["rate_limits"] as? [String: Any] ?? root
+        func window(_ key: String) -> UsageWindow? {
+            guard let w = limits[key] as? [String: Any],
+                  let pct = (w["used_percentage"] as? NSNumber ?? w["utilization"] as? NSNumber)?.doubleValue else { return nil }
+            var reset: Date?
+            if let n = (w["resets_at"] as? NSNumber)?.doubleValue { reset = Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n) }
+            else if let str = w["resets_at"] as? String { reset = parseDate(str) }
+            return UsageWindow(utilization: max(0, pct), resetsAt: reset)
+        }
+        let s = window("five_hour"), w = window("seven_day")
+        return (s == nil && w == nil) ? nil : (s, w)
+    }
+
+    private func apply(_ snap: UsageSnapshot, from src: Source) {
+        let old = snapshot
+        snapshot = snap
+        source = src
+        if let data = try? JSONEncoder().encode(snap) { UserDefaults.standard.set(data, forKey: "lastSnapshot") }
+        onUpdate?(old, snap)
+    }
+
+    // MARK: Anthropic usage endpoint
 
     func refresh(force: Bool = false) async {
         if isRefreshing { return }
@@ -136,7 +219,7 @@ final class UsageStore {
             if login == nil || attempt > 0 || (login?.expiresAt.map { $0 < Date() } ?? false) {
                 do { login = try ClaudeLogin.load() } catch {
                     login = nil
-                    fail("Sign in to Claude Code to see your usage.")
+                    connection = .signedOut("Sign in to Claude Code to see your usage.")
                     return
                 }
             }
@@ -144,41 +227,33 @@ final class UsageStore {
             plan = login.plan
             switch await fetch(token: login.accessToken) {
             case .success(let snap):
-                let old = snapshot
-                snapshot = snap
-                errorMessage = nil
-                connected = true
+                connection = .connected
                 backoffUntil = nil
                 rateLimitStreak = 0
-                if let data = try? JSONEncoder().encode(snap) { UserDefaults.standard.set(data, forKey: "lastSnapshot") }
-                onUpdate?(old, snap)
+                apply(snap, from: .api)
                 return
             case .failure(let e):
                 switch e {
                 case .unauthorized where attempt == 0:
                     continue // Claude Code may have rotated the token; reload it once.
                 case .unauthorized:
-                    fail("Your Claude Code login has expired. Open Claude Code to sign in again.")
+                    connection = .signedOut("Your Claude Code login has expired. Open Claude Code to sign in again.")
                 case .rateLimited(let retry):
                     // Back off at least 2 min, doubling on repeated limits (max 30 min).
                     rateLimitStreak += 1
                     let wait = max(retry ?? 0, min(1800, 120 * pow(2, Double(rateLimitStreak - 1))))
-                    backoffUntil = Date().addingTimeInterval(wait)
-                    fail("Usage service is busy. Showing the last values; retrying in \(Int(wait / 60)) min.")
-                case .network(let msg):
-                    fail(msg)
+                    let until = Date().addingTimeInterval(wait)
+                    backoffUntil = until
+                    connection = .rateLimited(until: until)
+                case .network:
+                    connection = .offline
                 case .badResponse(let code):
                     backoffUntil = Date().addingTimeInterval(120)
-                    fail("Usage service returned an error (\(code)).")
+                    connection = .error("Usage service returned an error (\(code)).")
                 }
                 return
             }
         }
-    }
-
-    private func fail(_ msg: String) {
-        errorMessage = msg
-        connected = false
     }
 
     enum FetchError: Error { case unauthorized, rateLimited(TimeInterval?), network(String), badResponse(Int) }

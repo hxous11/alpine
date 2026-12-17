@@ -255,6 +255,63 @@ struct SettingsContent: View {
         }
     }
 
+    // MARK: Status line bridge
+
+    @State private var bridge = StatusLineBridge.status()
+    @State private var bridgeError: String?
+
+    private var connectionText: String {
+        switch store.connection {
+        case .checking: return "Checking…"
+        case .connected: return "Connected"
+        case .rateLimited(let until): return "Connected · limited, retry in \(Fmt.countdown(to: until))"
+        case .signedOut: return "Not signed in"
+        case .offline: return "Offline"
+        case .error: return "Error"
+        }
+    }
+
+    private var connectionColor: NSColor {
+        switch store.connection {
+        case .connected: return .alpineGood
+        case .rateLimited, .checking: return .alpineWarning
+        default: return .alpineCritical
+        }
+    }
+
+    @ViewBuilder private var bridgeRow: some View {
+        LabeledContent {
+            switch bridge {
+            case .installed:
+                HStack(spacing: 10) {
+                    StatusDot(text: store.bridgeIsLive ? "Live · \(Fmt.ago(store.bridgeLastSeen))" : "Waiting for Claude Code",
+                              color: store.bridgeIsLive ? .alpineGood : .tertiaryLabelColor)
+                    Button("Remove") { run { try StatusLineBridge.uninstall() } }
+                }
+            case .available:
+                Button("Set Up") { run { try StatusLineBridge.install() } }.buttonStyle(.borderedProminent)
+            case .manual, .noStatusLine:
+                Text("Manual setup").foregroundStyle(.secondary)
+            }
+        } label: {
+            Text("Live numbers from Claude Code")
+            switch bridge {
+            case .installed(let p), .available(let p):
+                Text("Adds one line to \((p as NSString).abbreviatingWithTildeInPath) so Claude Code hands Alpine its usage directly. No extra requests to Anthropic.")
+            case .manual(let p):
+                Text("Couldn't edit \((p as NSString).abbreviatingWithTildeInPath) automatically. See the README for the one line to add.")
+            case .noStatusLine:
+                Text("Claude Code has no status line set up. See the README to add one.")
+            }
+            if let bridgeError { Text(bridgeError).foregroundStyle(Color(nsColor: .alpineCritical)) }
+        }
+    }
+
+    private func run(_ action: () throws -> Void) {
+        do { try action(); bridgeError = nil } catch { bridgeError = error.localizedDescription }
+        bridge = StatusLineBridge.status()
+    }
+
     // MARK: Updates
 
     @ViewBuilder private func updatesSection(_ u: Updater) -> some View {
@@ -303,13 +360,13 @@ struct SettingsContent: View {
     @ViewBuilder private var account: some View {
         Section("Data source") {
             LabeledContent {
-                StatusDot(text: store.connected ? "Connected" : (store.errorMessage == nil ? "Checking…" : "Not connected"),
-                          color: store.connected ? .alpineGood : .alpineWarning)
+                StatusDot(text: connectionText, color: connectionColor)
             } label: {
                 Text("Claude Code login")
                 Text("Read from the macOS Keychain; Alpine never stores or changes it")
             }
             if let e = store.errorMessage { Text(e).font(.caption).foregroundStyle(.secondary) }
+            bridgeRow
             LabeledContent("Plan", value: store.plan ?? "—")
             LabeledContent("Last updated", value: Fmt.ago(store.snapshot?.fetchedAt))
             LabeledContent {

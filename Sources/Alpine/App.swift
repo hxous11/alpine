@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: Loop
 
     private func tick() {
+        store.ingestBridge()
         awake.evaluate()
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         let paused = prefs.pauseWhenIdle && idle > 300 && !awake.isHolding

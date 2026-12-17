@@ -227,9 +227,11 @@ struct PopoverView: View {
             Text(store.errorMessage == nil ? "Loading your usage…" : "Can't read your usage yet").font(.system(size: 15, weight: .semibold))
             Text(store.errorMessage ?? "Alpine reads the login Claude Code already has on this Mac.")
                 .foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
-            if store.errorMessage != nil {
+            if store.isSignedOut {
                 Text("Run `claude` in Terminal and sign in with your Claude account, then try again.")
                     .font(.system(size: 12)).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if store.errorMessage != nil {
                 Button("Resync", action: actions.resync).controlSize(.regular).padding(.top, 4)
             }
         }
@@ -266,6 +268,10 @@ struct PopoverView: View {
     private func footer(now: Date) -> some View {
         HStack {
             Text("Updated \(Fmt.ago(store.snapshot?.fetchedAt, now: now))").monospacedDigit().lineLimit(1).fixedSize()
+                .help(store.source == .claudeCode ? "Live from Claude Code" : "From Anthropic's usage service")
+            if store.source == .claudeCode && store.bridgeIsLive {
+                Circle().fill(Color(nsColor: .alpineGood)).frame(width: 6, height: 6).help("Live from Claude Code")
+            }
             Spacer()
             Button(action: actions.resync) {
                 Text(store.isRefreshing ? "SYNCING…" : "RESYNC").font(.system(size: 11, weight: .bold)).tracking(0.6)

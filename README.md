@@ -6,6 +6,7 @@ A small native macOS menu bar app that shows your **Claude usage limits** at a g
 - **Pace aware.** A marker shows how far through the 5-hour window you are, and Alpine tells you if you're on track to hit the limit before it resets.
 - **Smart keep-awake.** Alpine stops idle sleep only while Claude Code (or a build tool you choose) is working. It lets go after an idle grace period, at a battery floor, or after a maximum hold time. The display can still sleep.
 - **Light.** Written in Swift and AppKit, with a SwiftUI popover that's built only while it's open. There are no web views, helpers or dependencies. It uses about 15 MB of memory and close to 0% CPU when idle.
+- **Live from Claude Code.** One line in your Claude Code status line script hands Alpine your usage every time Claude Code updates. While Claude Code is open, Alpine makes no requests to Anthropic, so it can't be rate limited.
 - **RESYNC.** One button re-reads your Claude Code login and fetches fresh numbers. Use it after signing in again, switching accounts or a network hiccup.
 - **Automatic updates.** Alpine checks GitHub releases once a day (or when you click **Check Now**), then downloads, installs and relaunches itself.
 - **Quiet alerts.** Native notifications at the thresholds you pick, for pace warnings, a fresh session, the weekly reset, or when keep-awake lets go.
@@ -38,6 +39,11 @@ A small native macOS menu bar app that shows your **Claude usage limits** at a g
 ## How it works
 
 - **Usage:** every 1, 2 (default) or 5 minutes, Alpine asks Anthropic's usage endpoint for your current limits. It uses the OAuth login Claude Code keeps in your macOS Keychain (`Claude Code-credentials`). It reads the login through `/usr/bin/security`, so there's no Keychain prompt each launch. Alpine never stores, refreshes or changes that login. Refreshes pause while your Mac is idle and resume when you're back. If Anthropic rate-limits the request, Alpine keeps showing the last values and backs off (2 min, then 4, 8… up to 30).
+- **Claude Code bridge:** Claude Code sends live `rate_limits` (5-hour and weekly) to its status line command. In **Settings › Account › Live numbers from Claude Code**, click **Set Up**. Alpine adds this one line right after `input=$(cat)` in the script named in `~/.claude/settings.json`:
+  ```bash
+  { d="$HOME/Library/Application Support/Alpine"; mkdir -p "$d" && printf '%s' "$input" > "$d/statusline.json.tmp" && mv -f "$d/statusline.json.tmp" "$d/statusline.json"; } 2>/dev/null & # alpine-bridge
+  ```
+  It runs in the background and never changes what your status line shows. **Remove** takes it out again. If your script reads its input differently, add the line yourself after it, using whatever variable holds the JSON. While the bridge is live, Alpine only asks Anthropic every 15 min, for per-model limits and usage from other apps.
 - **RESYNC** drops the cached login, clears any error or backoff, reads the login from the Keychain again, fetches fresh usage and re-checks keep-awake.
 - **Updates:** Alpine asks `api.github.com/repos/hxous11/alpine/releases/latest`. If the release is newer, it downloads the `.dmg`, checks that the app inside has Alpine's bundle ID and a valid signature, swaps `/Applications/Alpine.app` once Alpine quits, and relaunches. You can turn automatic checks off in **Settings › Account**.
 - **Keep awake:** Alpine checks running processes every 15 s and watches `~/.claude/projects` with FSEvents (no polling) to see when a Claude Code session is actually writing. While that's true, it holds a `PreventUserIdleSystemSleep` power assertion. You can check this with `pmset -g assertions`. Closing the lid still sleeps the Mac.
@@ -54,7 +60,7 @@ A small native macOS menu bar app that shows your **Claude usage limits** at a g
 
 ```bash
 git clone https://github.com/hxous11/alpine.git && cd alpine
-scripts/build.sh 0.1.1        # → dist/Alpine.app and dist/Alpine-0.1.0.dmg (universal, ad-hoc signed)
+scripts/build.sh 0.1.2        # → dist/Alpine.app and dist/Alpine-0.1.2.dmg (universal, ad-hoc signed, styled installer window)
 ```
 
 For quick checks during development:
