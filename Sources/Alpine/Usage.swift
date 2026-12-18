@@ -113,6 +113,13 @@ final class UsageStore {
            let snap = try? JSONDecoder().decode(UsageSnapshot.self, from: data) {
             snapshot = snap
         }
+        // Remember Anthropic's "slow down" across relaunches so a restart doesn't hit it again.
+        let d = UserDefaults.standard
+        if let b = d.object(forKey: "backoffUntil") as? Date, b > Date() {
+            backoffUntil = b
+            rateLimitStreak = d.integer(forKey: "rateLimitStreak")
+            connection = .rateLimited(until: b)
+        }
     }
 
     /// Reached Anthropic with a valid login (even if it is currently asking us to slow down).
@@ -129,8 +136,9 @@ final class UsageStore {
         case .signedOut(let m), .error(let m): return m
         case .offline: return snapshot == nil ? "You're offline." : "Offline — showing the last known values."
         case .rateLimited(let until):
-            if bridgeIsLive { return nil } // Claude Code is feeding live numbers; nothing is missing.
-            return "Anthropic is limiting requests right now. Showing the last values; retrying in \(Fmt.countdown(to: until))."
+            // The last numbers stay on screen with their age; a wait isn't worth an alert.
+            if snapshot != nil { return nil }
+            return "Waiting for Anthropic. Next try in \(Fmt.countdown(to: until))."
         case .checking, .connected: return nil
         }
     }
@@ -140,17 +148,49 @@ final class UsageStore {
     var isStale: Bool {
         guard let s = snapshot else { return true }
         // A failed refresh alone doesn't grey things out: the last numbers stay valid for a while.
-        return Date().timeIntervalSince(s.fetchedAt) > max(Prefs.shared.refreshInterval * 3, 900)
+        return Date().timeIntervalSince(s.fetchedAt) > 3600
     }
 
-    func shouldRefresh(interval: TimeInterval) -> Bool {
-        if isRefreshing { return false }
-        if let b = backoffUntil, b > Date() { return false }
-        guard let last = lastAttempt else { return true }
-        // While Claude Code is feeding live numbers, ask Anthropic only every 15 min
-        // (for per-model limits and usage from other apps).
-        let effective = bridgeIsLive ? max(interval, 900) : interval
-        return Date().timeIntervalSince(last) >= effective - 1
+    /// The saved numbers as they stand now: a window whose reset time has passed shows 0%
+    /// until fresh numbers arrive, instead of the old, already-reset value.
+    var display: UsageSnapshot? {
+        guard var s = snapshot else { return nil }
+        let now = Date()
+        func roll(_ w: UsageWindow?, period: TimeInterval?) -> UsageWindow? {
+            guard let w, let r = w.resetsAt, r <= now else { return w }
+            var next: Date?
+            if let period { next = r; while next! <= now { next = next!.addingTimeInterval(period) } }
+            return UsageWindow(utilization: 0, resetsAt: next)
+        }
+        s.session = roll(s.session, period: nil) // a new 5-hour window starts with your next message
+        s.weekly = roll(s.weekly, period: 7 * 86400)
+        s.opus = roll(s.opus, period: 7 * 86400)
+        s.sonnet = roll(s.sonnet, period: 7 * 86400)
+        return s
+    }
+
+    var inBackoff: Bool { backoffUntil.map { $0 > Date() } ?? false }
+
+    /// How long to wait between requests. Smart (interval 0): 5 min while Claude is in use,
+    /// 20 min otherwise. While Claude Code feeds live numbers, every 30 min at most.
+    func gap(interval: TimeInterval, active: Bool) -> TimeInterval {
+        let base = interval > 0 ? interval : (active ? 300 : 1200)
+        return bridgeIsLive ? max(base, 1800) : base
+    }
+
+    func shouldRefresh(interval: TimeInterval, active: Bool) -> Bool {
+        if isRefreshing || inBackoff { return false }
+        guard let last = lastAttempt ?? snapshot?.fetchedAt else { return true }
+        return Date().timeIntervalSince(last) >= gap(interval: interval, active: active) - 1
+    }
+
+    /// For on-demand checks (opening the popover, launch): only when the numbers are older
+    /// than `maxAge`, we haven't just asked, and Anthropic hasn't asked us to wait.
+    func canRefreshNow(maxAge: TimeInterval) -> Bool {
+        if isRefreshing || inBackoff { return false }
+        if let last = lastAttempt, Date().timeIntervalSince(last) < 60 { return false }
+        guard let s = snapshot else { return true }
+        return Date().timeIntervalSince(s.fetchedAt) > maxAge
     }
 
     /// Full resync: forget the cached login, clear any backoff or error, re-read the Claude Code
@@ -159,10 +199,11 @@ final class UsageStore {
         while isRefreshing { try? await Task.sleep(for: .milliseconds(100)) }
         login = nil
         plan = nil
-        backoffUntil = nil
         bridgeMTime = nil
-        connection = .checking
         ingestBridge()
+        // Keep Anthropic's wait: asking again during it only extends the limit.
+        if inBackoff { return }
+        connection = .checking
         await refresh(force: true)
     }
 
@@ -209,8 +250,8 @@ final class UsageStore {
     // MARK: Anthropic usage endpoint
 
     func refresh(force: Bool = false) async {
-        if isRefreshing { return }
-        if !force, let b = backoffUntil, b > Date() { return }
+        // `force` skips the schedule, never Anthropic's wait.
+        if isRefreshing || inBackoff { return }
         isRefreshing = true
         lastAttempt = Date()
         defer { isRefreshing = false }
@@ -228,7 +269,7 @@ final class UsageStore {
             switch await fetch(token: login.accessToken) {
             case .success(let snap):
                 connection = .connected
-                backoffUntil = nil
+                setBackoff(nil)
                 rateLimitStreak = 0
                 apply(snap, from: .api)
                 return
@@ -239,21 +280,28 @@ final class UsageStore {
                 case .unauthorized:
                     connection = .signedOut("Your Claude Code login has expired. Open Claude Code to sign in again.")
                 case .rateLimited(let retry):
-                    // Back off at least 2 min, doubling on repeated limits (max 30 min).
+                    // Wait 5 min, doubling on repeated limits (max 1 h), plus a little jitter.
                     rateLimitStreak += 1
-                    let wait = max(retry ?? 0, min(1800, 120 * pow(2, Double(rateLimitStreak - 1))))
+                    let wait = max(retry ?? 0, min(3600, 300 * pow(2, Double(rateLimitStreak - 1)))) + Double.random(in: 0...30)
                     let until = Date().addingTimeInterval(wait)
-                    backoffUntil = until
+                    setBackoff(until)
                     connection = .rateLimited(until: until)
                 case .network:
                     connection = .offline
                 case .badResponse(let code):
-                    backoffUntil = Date().addingTimeInterval(120)
+                    setBackoff(Date().addingTimeInterval(300))
                     connection = .error("Usage service returned an error (\(code)).")
                 }
                 return
             }
         }
+    }
+
+    private func setBackoff(_ until: Date?) {
+        backoffUntil = until
+        let d = UserDefaults.standard
+        if let until { d.set(until, forKey: "backoffUntil"); d.set(rateLimitStreak, forKey: "rateLimitStreak") }
+        else { d.removeObject(forKey: "backoffUntil"); d.removeObject(forKey: "rateLimitStreak") }
     }
 
     enum FetchError: Error { case unauthorized, rateLimited(TimeInterval?), network(String), badResponse(Int) }

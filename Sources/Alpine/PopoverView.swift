@@ -29,7 +29,7 @@ struct PopoverView: View {
             VStack(spacing: 0) {
                 header
                 updateBanner
-                if let snap = store.snapshot {
+                if let snap = store.display {
                     session(snap, now: ctx.date)
                     divider
                     weekly(snap)
@@ -85,7 +85,9 @@ struct PopoverView: View {
                     .background(Color.track, in: RoundedRectangle(cornerRadius: 5))
             }
             Spacer()
-            IconButton(symbol: "arrow.clockwise", label: "Refresh now", spinning: store.isRefreshing, action: actions.refresh)
+            IconButton(symbol: "arrow.clockwise", label: store.inBackoff ? "Anthropic asked Alpine to wait a few minutes" : "Refresh now",
+                       spinning: store.isRefreshing, action: actions.refresh)
+                .disabled(store.inBackoff)
             IconButton(symbol: "gearshape", label: "Settings", action: actions.openSettings)
         }
         .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 8)
@@ -265,16 +267,24 @@ struct PopoverView: View {
 
     // MARK: Footer
 
+    private var footerHelp: String {
+        if case .rateLimited(let until) = store.connection, store.inBackoff {
+            return "From Anthropic's usage service. Anthropic asked Alpine to wait; next check in \(Fmt.countdown(to: until))."
+        }
+        return "From Anthropic's usage service"
+    }
+
     private func footer(now: Date) -> some View {
         HStack {
             Text("Updated \(Fmt.ago(store.snapshot?.fetchedAt, now: now))").monospacedDigit().lineLimit(1).fixedSize()
-                .help(store.source == .claudeCode ? "Live from Claude Code" : "From Anthropic's usage service")
+                .help(store.source == .claudeCode ? "Live from Claude Code" : footerHelp)
             if store.source == .claudeCode && store.bridgeIsLive {
                 Circle().fill(Color(nsColor: .alpineGood)).frame(width: 6, height: 6).help("Live from Claude Code")
             }
             Spacer()
             Button(action: actions.resync) {
                 Text(store.isRefreshing ? "SYNCING…" : "RESYNC").font(.system(size: 11, weight: .bold)).tracking(0.6)
+                    .lineLimit(1).fixedSize()
                     .foregroundStyle(accent)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))

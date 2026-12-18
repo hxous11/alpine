@@ -31,7 +31,8 @@ enum AppearanceChoice: Int, CaseIterable, Identifiable {
 final class Prefs {
     static let shared = Prefs()
 
-    static let refreshOptions: [(String, TimeInterval)] = [("1 min", 60), ("2 min", 120), ("5 min", 300)]
+    /// 0 = Smart: every 5 min while Claude is in use, every 20 min otherwise.
+    static let refreshOptions: [(String, TimeInterval)] = [("Smart", 0), ("5 min", 300), ("15 min", 900)]
     static let shrinkOptions: [(String, Double?)] = [("Never", nil), ("25%", 25), ("50%", 50)]
     static let graceOptions: [(String, TimeInterval)] = [("2 min", 120), ("5 min", 300), ("15 min", 900)]
     static let batteryOptions: [(String, Int)] = [("Off", 0), ("20%", 20), ("40%", 40)]
@@ -46,7 +47,7 @@ final class Prefs {
     // General
     var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock") } }
     var hotkeyEnabled: Bool { didSet { d.set(hotkeyEnabled, forKey: "hotkeyEnabled") } }
-    var refreshIndex: Int { didSet { d.set(refreshIndex, forKey: "refreshIndex") } }
+    var refreshIndex: Int { didSet { d.set(refreshIndex, forKey: "refreshMode") } }
     var pauseWhenIdle: Bool { didSet { d.set(pauseWhenIdle, forKey: "pauseWhenIdle") } }
     var use24h: Bool { didSet { d.set(use24h, forKey: "use24h") } }
 
@@ -92,7 +93,7 @@ final class Prefs {
 
         showInDock = b("showInDock", false)
         hotkeyEnabled = b("hotkeyEnabled", true)
-        refreshIndex = i("refreshIndex", 1)
+        refreshIndex = i("refreshMode", 0) // new key: old 1–2 min choices move to Smart
         pauseWhenIdle = b("pauseWhenIdle", true)
         use24h = b("use24h", false)
 

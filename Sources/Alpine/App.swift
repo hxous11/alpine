@@ -37,11 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh(force: true) }
+            MainActor.assumeIsolated { if self?.store.canRefreshNow(maxAge: 180) == true { self?.refresh(force: true) } }
         }
 
-        tick()
-        refresh(force: true)
+        tick() // fetches only if the saved numbers are older than the schedule allows
     }
 
     func applicationWillTerminate(_ notification: Notification) { awake.shutdown() }
@@ -58,7 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         awake.evaluate()
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         let paused = prefs.pauseWhenIdle && idle > 300 && !awake.isHolding
-        if !paused && store.shouldRefresh(interval: prefs.refreshInterval) { refresh() }
+        let active = awake.claudeCount > 0 || awake.recentlyActive
+        if !paused && store.shouldRefresh(interval: prefs.refreshInterval, active: active) { refresh() }
         updater.checkIfDue()
         redraw()
     }
@@ -162,8 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate()
         popover = p
-        if let s = store.snapshot, Date().timeIntervalSince(s.fetchedAt) < 20 { return }
-        refresh(force: true)
+        // Opening the popover only asks Anthropic when the numbers are a few minutes old.
+        if store.canRefreshNow(maxAge: 180) { refresh(force: true) }
     }
 
     func popoverDidClose(_ notification: Notification) {

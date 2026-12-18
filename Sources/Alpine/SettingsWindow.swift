@@ -128,7 +128,7 @@ struct SettingsContent: View {
             }.pickerStyle(.segmented)
             Toggle(isOn: $prefs.pauseWhenIdle) {
                 Text("Pause while the Mac is idle")
-                Text("Resumes as soon as you're back, or while keep-awake is holding. Anthropic rate-limits this data, so 2 min is a good balance")
+                Text("Resumes as soon as you're back, or while keep-awake is holding. Smart checks every 5 min while Claude is in use and every 20 min otherwise; Anthropic limits how often this data can be read.")
             }
             Picker("Time format", selection: $prefs.use24h) {
                 Text("12-hour").tag(false); Text("24-hour").tag(true)
@@ -264,7 +264,7 @@ struct SettingsContent: View {
         switch store.connection {
         case .checking: return "Checking…"
         case .connected: return "Connected"
-        case .rateLimited(let until): return "Connected · limited, retry in \(Fmt.countdown(to: until))"
+        case .rateLimited(let until): return "Connected · next check in \(Fmt.countdown(to: until))"
         case .signedOut: return "Not signed in"
         case .offline: return "Offline"
         case .error: return "Error"

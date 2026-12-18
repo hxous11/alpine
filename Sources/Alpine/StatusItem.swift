@@ -17,7 +17,7 @@ final class StatusItemController {
     }
 
     func update(store: UsageStore, awake: KeepAwake) {
-        let snap = store.snapshot
+        let snap = store.display
         let stale = store.isStale && snap != nil
         let s = snap?.session?.utilization
         let w = snap?.weekly?.utilization

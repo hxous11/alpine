@@ -23,6 +23,8 @@ final class KeepAwake {
     @ObservationIgnored private var lastWanted: Date?
     @ObservationIgnored private var maxedOut = false
     @ObservationIgnored private var lastActivity: Date = .distantPast
+    /// Claude Code wrote to a transcript in the last 10 minutes.
+    var recentlyActive: Bool { Date().timeIntervalSince(lastActivity) < 600 }
     @ObservationIgnored private var stream: FSEventStreamRef?
     private let prefs = Prefs.shared
 
